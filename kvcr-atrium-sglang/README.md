@@ -38,7 +38,8 @@ decode memory fraction 0.88, atrium decode watermarks 0.35/0.45, host arena 48 G
 
 - Correctness smokes pass at TP1, TP2 and TP4; the integration costs one extra lookup per request.
 - With the Dynamo KV router (conversations pinned to the prefill worker holding the prefix), atrium cross-worker hits are about zero and kvcr+atrium is within noise of kvcr alone (133.4 vs 130.0 tok/s mean of two).
-- In the m7 PD layout (B200) atrium only gained 12% while kvcr+atrium did not. The m8 ablation on GB200 (3 repeats per arm, kvcr lookup-only arm added) did not reproduce the gap: kvcr+atrium 129.4 tok/s mean, atrium only 121.5 (127.2 without a cold first run), kvcr lookup-only 126.5, all within noise, so kvcr's write-through offload is not the cause. See docs/results.md (m8).
+- In the m7 PD layout (B200) atrium only gained 12% while kvcr+atrium did not. The m8 ablation on GB200 (3 repeats per arm; no native or kvcr-only baseline there) did not reproduce the throughput gap: kvcr+atrium 129.4 tok/s mean, atrium only 121.5 (127.2 without a cold first run), kvcr lookup-only 126.5; throughput, median TTFT and TPOT are at parity, so kvcr's write-through offload is not the cause.
+- m8 also suggests better tail latency with kvcr in the loop (TTFT p90 about 10% and p99 about 16% lower, E2E p90/p99 about 10%/12% lower than atrium only, same with offload off); with 3 runs per arm this is not established. See docs/results.md (m8).
 - Run-to-run noise is about 8%, most arms are single runs.
 
 ## Reproducing

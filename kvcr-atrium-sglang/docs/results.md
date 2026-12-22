@@ -304,9 +304,20 @@ Setup: 4x GB200 node (arm64), Qwen3-32B, 2P+2D TP1, CONC24 DUR900 WARM300, decod
 | kvcr + atrium | 129.8 / 129.1 / 129.2 | 129.4 | 61.5 | 86.0 |
 | kvcr + atrium, kvcr lookup-only | 120.2 / 133.1 / 126.1 | 126.5 | 60.7 | 90.9 |
 
+Latency (mean of 3 runs; ITL = TPOT equivalent, ms; times in s):
+
+| arm | TTFT p50 | TTFT p90 | TTFT p99 | E2E p90 | E2E p99 | ITL p50 | ITL p90 | ITL p99 |
+|---|---|---|---|---|---|---|---|---|
+| atrium only | 62.3 | 111.8 | 143.6 | 117.3 | 148.1 | 10.3 | 15.1 | 18.5 |
+| kvcr + atrium | 61.5 | 100.3 | 120.7 | 106.1 | 130.3 | 10.8 | 15.2 | 18.9 |
+| kvcr + atrium, kvcr lookup-only | 60.7 | 99.4 | 122.8 | 105.5 | 129.1 | 10.2 | 14.7 | 18.5 |
+
+No native or kvcr-only arm was run in m8, so atrium-only is the only reference on GB200 (m7 on B200 has native and kvcr-only).
+
 Observations:
-- The m7 deficit did not reproduce: kvcr+atrium is not below atrium-only (129.4 vs 121.5; the first atrium run, on a cold pod, is a low outlier; without it 129.4 vs 127.2). Differences are inside the ~8% noise.
-- Turning kvcr's offload off does not help (126.5 vs 129.4), so write-through offload is not what held kvcr+atrium back in m7. The m7 gap is more likely run noise or B200-specific; not proven either way.
-- With offload on, kvcr adds a few percent local hits (miss 86.0% vs about 91% in the other arms); atrium peer-HBM hits are 8-11% in all arms. kvcr peer-DRAM hits stay 0.0%.
+- The m7 throughput deficit did not reproduce: kvcr+atrium is not below atrium-only (129.4 vs 121.5; the first atrium run, on a cold pod, is a low outlier; without it 129.4 vs 127.2). Throughput, TTFT p50 and TPOT are at parity, inside the ~8% noise.
+- Tail latency is better with kvcr in the loop: TTFT p90 about 10% and p99 about 16% lower than atrium-only (about 8% and 14% without the cold run), E2E p90 about 10% and p99 about 12% lower, and the composite arms vary less run to run. With 3 runs per arm and p99 set by the slowest 3-4 of about 350 requests this is suggestive, not established.
+- The lookup-only arm has the same tails, so the tail gain does not depend on kvcr's write-through offload. Offload on/off is not what held kvcr+atrium back in m7 (throughput 129.4 vs 126.5).
+- With offload on, kvcr adds a few percent local-HBM hits (miss 86.0% vs about 91%); atrium peer-HBM hits are 8-11% in all arms; kvcr peer-DRAM hits stay 0.0%.
 - One run (kvcr+atrium r2) logged 1 aiperf error; no tracebacks.
-- Conclusion: kvcr+atrium costs nothing against atrium-only and gives a small, not statistically separable gain; the combined stack's benefit still depends on router layout (see Dynamo sections).
+- Conclusion: no throughput, median-TTFT or TPOT gain; a possible tail-latency gain that needs more repeats and a native/kvcr-only baseline on this hardware.
