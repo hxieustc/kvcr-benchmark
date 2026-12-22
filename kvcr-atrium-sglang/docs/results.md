@@ -295,29 +295,35 @@ SGLang router (not Dynamo): kvcr peer-DRAM hints are NOT exercised, only kvcr lo
 - With conversations spread, local radix hits drop to 0% and everything misses (99.9%): at conc32 each worker's HBM turns over before a conversation returns. Atrium still hits only 1 of 355 admits and kvcr peer DRAM stays 0.0%, so pooling recovers almost nothing; +3.8% tok/s is noise (single pair).
 - Not run: r2 of each arm (user paused the pending tests).
 
-## m8: GB200 ablation, is kvcr's write-through offload the cost of kvcr+atrium vs atrium-only? (raw in results/mini-*-20261222-m8-*)
-Setup: 4x GB200 node (arm64), Qwen3-32B, 2P+2D TP1, CONC24 DUR900 WARM300, decode 0.88 / wm 0.35,0.45, atrium host arena 48 GiB pinned to one NIC. Three arms x 3 repeats, arm order rotated per repeat. `kvcratrium_nooff` = composite with kvcr lookup-only (`COMPOSITE_PRIMARY_OFFLOAD=0`).
+## m8: GB200 five-arm comparison (raw in results/mini-*-20261222-m8-*)
+Setup: 4x GB200 node (arm64), Qwen3-32B bf16, page 64, 2P+2D TP1 (one GPU per worker), PD-disaggregated, aiperf agentic trace CONC24 DUR900 WARM300, decode mem fraction 0.88 / watermarks 0.35,0.45. The router sends no kv hints, so kvcr peer-DRAM cannot hit. Arms: `native` (no external cache), `kvcr` (kvcr only; runs inside the composite wrapper with one kvcr child), `atrium` (atrium only), `kvcratrium` (both), `kvcratrium_nooff` (both, kvcr lookup-only via `COMPOSITE_PRIMARY_OFFLOAD=0`). 3 valid runs per arm. The atrium, kvcratrium and nooff arms ran first with arm order rotated; the native and kvcr baselines ran afterwards (native r2 failed on a router port conflict, all requests errored, and was replaced by native r4), so node drift is possible.
 
-| arm | out tok/s r1 / r2 / r3 | mean | TTFT p50 (s) mean | miss % (mean) |
-|---|---|---|---|---|
-| atrium only | 110.0 / 127.2 / 127.3 | 121.5 (127.2 without r1) | 62.3 | 91.1 |
-| kvcr + atrium | 129.8 / 129.1 / 129.2 | 129.4 | 61.5 | 86.0 |
-| kvcr + atrium, kvcr lookup-only | 120.2 / 133.1 / 126.1 | 126.5 | 60.7 | 90.9 |
+Cache sizes: HBM KV pool per prefill worker 162,880 tokens (about 40 GB), per decode worker 410,944 tokens (about 100 GB); kvcr `dram_size_gb` 64 on each prefill worker; atrium host arena 48 GiB pinned (one NIC), decode arena 32 GiB.
 
-Latency (mean of 3 runs; ITL = TPOT equivalent, ms; times in s):
+Performance (mean of 3 runs; times in s, ITL = TPOT in ms):
 
-| arm | TTFT p50 | TTFT p90 | TTFT p99 | E2E p90 | E2E p99 | ITL p50 | ITL p90 | ITL p99 |
-|---|---|---|---|---|---|---|---|---|
-| atrium only | 62.3 | 111.8 | 143.6 | 117.3 | 148.1 | 10.3 | 15.1 | 18.5 |
-| kvcr + atrium | 61.5 | 100.3 | 120.7 | 106.1 | 130.3 | 10.8 | 15.2 | 18.9 |
-| kvcr + atrium, kvcr lookup-only | 60.7 | 99.4 | 122.8 | 105.5 | 129.1 | 10.2 | 14.7 | 18.5 |
+| arm | out tok/s r1 / r2 / r3 (r4 for native) | mean | TTFT p50 | TTFT p90 | TTFT p99 | E2E p90 | E2E p99 | ITL p50 | ITL p90 | ITL p99 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| native | 115.8 / 115.0 / 115.8 | 115.5 | 63.3 | 111.3 | 144.0 | 115.6 | 152.1 | 9.8 | 14.0 | 16.5 |
+| kvcr only | 121.1 / 123.3 / 121.9 | 122.1 | 63.4 | 105.1 | 134.3 | 109.7 | 139.9 | 9.7 | 14.1 | 16.9 |
+| atrium only | 110.0 / 127.2 / 127.3 | 121.5 | 62.3 | 111.8 | 143.6 | 117.3 | 148.1 | 10.3 | 15.1 | 18.5 |
+| kvcr + atrium | 129.8 / 129.1 / 129.2 | 129.4 | 61.5 | 100.3 | 120.7 | 106.1 | 130.3 | 10.8 | 15.2 | 18.9 |
+| kvcr + atrium, kvcr lookup-only | 120.2 / 133.1 / 126.1 | 126.5 | 60.7 | 99.4 | 122.8 | 105.5 | 129.1 | 10.2 | 14.7 | 18.5 |
 
-No native or kvcr-only arm was run in m8, so atrium-only is the only reference on GB200 (m7 on B200 has native and kvcr-only).
+Share of prompt tokens served per tier (%, mean of 3 runs; local HBM = cached tokens minus kvcr and atrium tokens):
+
+| arm | local HBM | kvcr DRAM (local) | kvcr DRAM (peer) | atrium peer HBM | miss |
+|---|---|---|---|---|---|
+| native | 2.2 | 0 | 0 | 0 | 97.8 |
+| kvcr only | 2.0 | 0.2 | 0.0 | 0 | 97.8 |
+| atrium only | 0.0 | 0 | 0 | 8.9 | 91.1 |
+| kvcr + atrium | 4.0 | 0.3 | 0.0 | 9.7 | 86.0 |
+| kvcr + atrium, kvcr lookup-only | 0.4 | 0 | 0 | 8.8 | 90.9 |
 
 Observations:
-- The m7 throughput deficit did not reproduce: kvcr+atrium is not below atrium-only (129.4 vs 121.5; the first atrium run, on a cold pod, is a low outlier; without it 129.4 vs 127.2). Throughput, TTFT p50 and TPOT are at parity, inside the ~8% noise.
-- Tail latency is better with kvcr in the loop: TTFT p90 about 10% and p99 about 16% lower than atrium-only (about 8% and 14% without the cold run), E2E p90 about 10% and p99 about 12% lower, and the composite arms vary less run to run. With 3 runs per arm and p99 set by the slowest 3-4 of about 350 requests this is suggestive, not established.
-- The lookup-only arm has the same tails, so the tail gain does not depend on kvcr's write-through offload. Offload on/off is not what held kvcr+atrium back in m7 (throughput 129.4 vs 126.5).
-- With offload on, kvcr adds a few percent local-HBM hits (miss 86.0% vs about 91%); atrium peer-HBM hits are 8-11% in all arms; kvcr peer-DRAM hits stay 0.0%.
-- One run (kvcr+atrium r2) logged 1 aiperf error; no tracebacks.
-- Conclusion: no throughput, median-TTFT or TPOT gain; a possible tail-latency gain that needs more repeats and a native/kvcr-only baseline on this hardware.
+- kvcr + atrium has the highest throughput: 129.4 vs native 115.5 (+12%), kvcr only 122.1 (+6%), atrium only 121.5 (+6%). Its three runs (129.1-129.8) sit above every native run (115.0-115.8); the other arms overlap each other more (atrium only has a cold first run at 110.0; lookup-only spans 120.2-133.1). Baselines ran after the other arms, so drift is not excluded.
+- Median TTFT and ITL are at parity in all arms (TTFT p50 60.7-64; ITL p50 9.7-10.8 ms). Atrium arms run about 0.5-1 ms higher ITL.
+- Tails: kvcr + atrium TTFT p99 120.7 vs native 144.0 (-16%), kvcr only 134.3 (-10%); E2E p99 130.3 vs 152.1 (-14%) and 139.9 (-7%). kvcr only is also slightly better than native at p90/p99. The lookup-only arm has the same tails as kvcr + atrium, so the gain does not need kvcr's write-through offload. p99 rests on the slowest 3-4 of about 350 requests per run, so tails are suggestive, not established.
+- Tier hits: native hits about 2% (local radix only); kvcr only adds 0.2% from DRAM; atrium adds 8-10% peer-HBM hits; the combination also raises local-HBM hits (4.0%) and misses least (86.0%). The 64 GB kvcr DRAM pools are almost unused (0.3% of tokens): this trace has little same-worker reuse beyond HBM. kvcr peer-DRAM is 0.0% in every arm because the router sends no hints.
+- One aiperf error in kvcr + atrium r2; no tracebacks. Native r2 is excluded (router port conflict, 197/197 requests failed).
+- Conclusion: kvcr + atrium is the best arm here (+12% throughput over native, about 14-16% lower p99 latency), median TTFT and TPOT are unchanged. Remaining uncertainty: baselines not interleaved with the other arms, 3 runs per arm, and tail percentiles.

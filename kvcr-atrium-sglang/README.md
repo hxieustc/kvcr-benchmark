@@ -26,7 +26,7 @@ Google Repo manifest: `manifests/kvcr-atrium-sglang.xml` in kvcr-manifests (same
 
 ## Test setup (short)
 Qwen3-32B BF16, 2 prefill + 2 decode workers (TP1) in PD mode over NIXL, 4 GPUs per node (B200 for m1-m7, GB200 for m8). aiperf 0.15.0 replaying the SemiAnalysis agentic weka traces, concurrency 24, 900 s after a 300 s warm-up,
-decode memory fraction 0.88, atrium decode watermarks 0.35/0.45, host arena 48 GiB. Arms: native, atrium only, kvcr only, kvcr+atrium. Per-tier hit accounting by `scripts/tier_hits.py`. Details in docs/test-plan.md and docs/results.md.
+decode memory fraction 0.88, atrium decode watermarks 0.35/0.45, host arena 48 GiB. Arms: native, atrium only, kvcr only, kvcr+atrium (and kvcr+atrium with kvcr lookup-only in m8). Per-tier hit accounting by `scripts/tier_hits.py`. Details in docs/test-plan.md and docs/results.md.
 
 ## Results (summary)
 | Run (B200, conc 24, 900 s) | out tok/s | TTFT p50 |
@@ -38,8 +38,8 @@ decode memory fraction 0.88, atrium decode watermarks 0.35/0.45, host arena 48 G
 
 - Correctness smokes pass at TP1, TP2 and TP4; the integration costs one extra lookup per request.
 - With the Dynamo KV router (conversations pinned to the prefill worker holding the prefix), atrium cross-worker hits are about zero and kvcr+atrium is within noise of kvcr alone (133.4 vs 130.0 tok/s mean of two).
-- In the m7 PD layout (B200) atrium only gained 12% while kvcr+atrium did not. The m8 ablation on GB200 (3 repeats per arm; no native or kvcr-only baseline there) did not reproduce the throughput gap: kvcr+atrium 129.4 tok/s mean, atrium only 121.5 (127.2 without a cold first run), kvcr lookup-only 126.5; throughput, median TTFT and TPOT are at parity, so kvcr's write-through offload is not the cause.
-- m8 also suggests better tail latency with kvcr in the loop (TTFT p90 about 10% and p99 about 16% lower, E2E p90/p99 about 10%/12% lower than atrium only, same with offload off); with 3 runs per arm this is not established. See docs/results.md (m8).
+- In the m7 PD layout (B200) atrium only gained 12% while kvcr+atrium did not. The m8 five-arm run on GB200 (3 valid runs per arm) did not reproduce that gap: out tok/s mean native 115.5, kvcr only 122.1, atrium only 121.5, kvcr+atrium 129.4 (+12% over native), kvcr+atrium with kvcr lookup-only 126.5. Median TTFT and TPOT are at parity across arms.
+- Tail latency in m8: kvcr+atrium TTFT p99 is 16% lower than native (120.7 vs 144.0 s) and E2E p99 14% lower; the lookup-only arm matches it, so kvcr offload is not the source. Misses fall from 97.8% (native) to 86.0% (kvcr+atrium); kvcr peer-DRAM stays 0.0% without router hints. Baselines ran after the other arms and tails rest on 3 runs per arm, so the tail gain is suggestive. See docs/results.md (m8).
 - Run-to-run noise is about 8%, most arms are single runs.
 
 ## Reproducing
