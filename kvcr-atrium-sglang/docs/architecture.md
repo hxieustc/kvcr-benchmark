@@ -99,6 +99,8 @@ a fallback.
 
 ## 5. Data and control flow (typical workflow)
 
+> **Superseded by the implementation (checked against `composite_linker.py`, 2026-12-22).** The walkthrough below is the original aggregated-worker sketch. As built: PD only (composite on prefill workers, atrium on decode), **one provider per request** (the child with the longest restorable prefix serves the whole request; no per-page mixing in one load), offload goes to the primary (kvcr) only, and a hit comes from atrium's decode-side main copies or prefill-HBM tier. The verified flow with sequence diagrams is `kvcr-atrium-integration-design.md` sections 5 and 6.
+
 Notation: W1, W2 aggregated SGLang workers (each with a composite linker); D = atrium directory; R = Dynamo router.
 
 1. **Cold prompt on W1.** R routes (KV overlap score), attaches `kv_hints` (none useful). W1 `match`: composite hashes tail
