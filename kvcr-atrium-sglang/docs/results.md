@@ -294,3 +294,19 @@ SGLang router (not Dynamo): kvcr peer-DRAM hints are NOT exercised, only kvcr lo
 
 - With conversations spread, local radix hits drop to 0% and everything misses (99.9%): at conc32 each worker's HBM turns over before a conversation returns. Atrium still hits only 1 of 355 admits and kvcr peer DRAM stays 0.0%, so pooling recovers almost nothing; +3.8% tok/s is noise (single pair).
 - Not run: r2 of each arm (user paused the pending tests).
+
+## m8: GB200 ablation, is kvcr's write-through offload the cost of kvcr+atrium vs atrium-only? (raw in results/mini-*-20261222-m8-*)
+Setup: 4x GB200 node (arm64), Qwen3-32B, 2P+2D TP1, CONC24 DUR900 WARM300, decode 0.88 / wm 0.35,0.45, atrium host arena 48 GiB pinned to one NIC. Three arms x 3 repeats, arm order rotated per repeat. `kvcratrium_nooff` = composite with kvcr lookup-only (`COMPOSITE_PRIMARY_OFFLOAD=0`).
+
+| arm | out tok/s r1 / r2 / r3 | mean | TTFT p50 (s) mean | miss % (mean) |
+|---|---|---|---|---|
+| atrium only | 110.0 / 127.2 / 127.3 | 121.5 (127.2 without r1) | 62.3 | 91.1 |
+| kvcr + atrium | 129.8 / 129.1 / 129.2 | 129.4 | 61.5 | 86.0 |
+| kvcr + atrium, kvcr lookup-only | 120.2 / 133.1 / 126.1 | 126.5 | 60.7 | 90.9 |
+
+Observations:
+- The m7 deficit did not reproduce: kvcr+atrium is not below atrium-only (129.4 vs 121.5; the first atrium run, on a cold pod, is a low outlier; without it 129.4 vs 127.2). Differences are inside the ~8% noise.
+- Turning kvcr's offload off does not help (126.5 vs 129.4), so write-through offload is not what held kvcr+atrium back in m7. The m7 gap is more likely run noise or B200-specific; not proven either way.
+- With offload on, kvcr adds a few percent local hits (miss 86.0% vs about 91% in the other arms); atrium peer-HBM hits are 8-11% in all arms. kvcr peer-DRAM hits stay 0.0%.
+- One run (kvcr+atrium r2) logged 1 aiperf error; no tracebacks.
+- Conclusion: kvcr+atrium costs nothing against atrium-only and gives a small, not statistically separable gain; the combined stack's benefit still depends on router layout (see Dynamo sections).
