@@ -12,3 +12,5 @@ Source synchronization is defined by
 See [sglang-linker-qwen3.8/](sglang-linker-qwen3.8/README.md) for the pinned GB300 Qwen3.8 KVCR/Mooncake direct-linker experiments, all measured optimization stages, Google Repo manifests, and manual per-component reproduction.
 
 See [sglang-hicache-qwen3.8/](sglang-hicache-qwen3.8/README.md) for pinned native HiCache KVCR/Mooncake reproductions on GB300, shared compatibility patches, exact cache budgets, and manual per-component execution.
+
+See [kvcr-atrium-sglang/](kvcr-atrium-sglang/README.md) for the kvcr + atrium (HBM + DRAM KV pooling) SGLang integration: design, API, test plan, results, scripts, and the Google Repo manifest `manifests/kvcr-atrium-sglang.xml`.
