@@ -327,3 +327,51 @@ Observations:
 - Tier hits: native hits about 2% (local radix only); kvcr only adds 0.2% from DRAM; atrium adds 8-10% peer-HBM hits; the combination also raises local-HBM hits (4.0%) and misses least (86.0%). The 64 GB kvcr DRAM pools are almost unused (0.3% of tokens): this trace has little same-worker reuse beyond HBM. kvcr peer-DRAM is 0.0% in every arm because the router sends no hints.
 - One aiperf error in kvcr + atrium r2; no tracebacks. Native r2 is excluded (router port conflict, 197/197 requests failed).
 - Conclusion: kvcr + atrium is the best arm here (+12% throughput over native, about 14-16% lower p99 latency), median TTFT and TPOT are unchanged. Remaining uncertainty: baselines not interleaved with the other arms, 3 runs per arm, and tail percentiles.
+
+## m9: GB200 five-arm comparison at reduced concurrency (raw in results/mini-*-20261222-m9-*, investigation in results/mini-*-20261223-inv*)
+Setup as m8 (4x GB200 node, Qwen3-32B bf16, 2P+2D TP1, page 64, decode mem fraction 0.88 / watermarks 0.35,0.45, same cache sizes) but CONC 5 (not 24), DUR 900, so queueing no longer dominates. Native calibration of CONC against TTFT p50: CONC3 0.6 s, CONC4 0.8 s, CONC5 3.2 s, CONC6 13.5 s (saturation cliff between 5 and 6). 3 counted runs per arm, one run per arm on each of three nodes (round 1/2/3 = three different pods); atrium-only also had a cold first run (TTFT p50 6.1 s, 62.5 tok/s), excluded from the means.
+Protocol confound: native and atrium-only used a 300 s duration warmup; the kvcr-family arms were rerun after aiperf's warmup-to-profiling handoff stalled (zero profiled requests when warmup ends with no request in flight) and use a fixed 87-request warmup. The investigation below shows this does not explain the differences.
+
+Mean of 3 runs (times s, ITL ms):
+
+| arm | out tok/s | TTFT p50 | p90 | p99 | E2E p90 | E2E p99 | ITL p50 | p90 | p99 | errors |
+|---|---|---|---|---|---|---|---|---|---|---|
+| native | 65.5 | 2.9 | 11.8 | 21.1 | 18.7 | 26.7 | 13.3 | 15.4 | 17.5 | 0 |
+| kvcr only | 65.0 | 1.2 | 7.2 | 10.6 | 14.2 | 22.7 | 13.5 | 16.6 | 18.7 | 4 |
+| atrium only | 62.7 | 6.0 | 14.6 | 21.0 | 20.7 | 27.6 | 12.8 | 15.2 | 17.4 | 0 |
+| kvcr + atrium | 66.4 | 1.0 | 5.5 | 10.0 | 12.5 | 23.2 | 13.6 | 15.9 | 19.1 | 3 |
+| kvcr + atrium, kvcr lookup-only | 66.3 | 1.0 | 9.2 | 17.7 | 14.8 | 26.3 | 13.4 | 15.5 | 17.6 | 0 |
+
+Per-run TTFT p50: native 3.4/1.8/3.6; kvcr 1.24/1.10/1.14; atrium-only 4.3/7.0/6.7; kvcr+atrium 1.0/0.98/1.02; lookup-only 0.99/1.02/1.03. Only native reached the 3-4 s target band; atrium-only is above it and the kvcr-family arms below it. Errors are "Decode transfer failed" (kvcr 3,0,1; kvcr+atrium 2,0,1), too few to move TTFT p50.
+
+Share of prompt tokens per tier (%, mean of 3 runs; local HBM = cached minus kvcr and atrium tokens, clamped at 0, so approximate in atrium arms; kvcr DRAM counters read 0 in all arms, so any DRAM-restored tokens in kvcr arms are folded into local HBM):
+
+| arm | local HBM | kvcr DRAM | atrium peer HBM | miss |
+|---|---|---|---|---|
+| native | 57.3 | 0 | 0 | 42.7 |
+| kvcr only | 79.6 | 0 | 0 | 20.4 |
+| atrium only | 0.0 | 0 | 42.8 | 57.2 |
+| kvcr + atrium | 72.9 | 0 | 11.7 | 15.4 |
+| kvcr + atrium, lookup-only | 56.3 | 0 | 18.0 | 25.7 |
+
+Observations:
+- Throughput is within about 6% across arms (62.7-66.4 tok/s): at this load the system is arrival-limited, so the arms differ in latency, not throughput.
+- kvcr only and kvcr + atrium cut TTFT p50 from 2.9 s to 1.0-1.2 s and p99 from 21.1 s to about 10 s; kvcr + atrium has the lowest p90. Lookup-only keeps the p50 gain but loses part of the p90/p99 gain.
+- Correction to m8: there the arms looked at parity because queueing (TTFT p50 about 60 s) hid prefill differences.
+- atrium only is worse than native (TTFT p50 6.0 vs 2.9 s, -4% tok/s); ITL is not worse, so the cause is prefill.
+
+### Investigation: why atrium-only is slower than native (24 runs, 4 fresh GB200 pods)
+Interleaved runs with the fixed 87-request warmup everywhere, order flipped between the two pods of a pair; CONC 4 (away from the cliff): native/atrium on two nodes, 3 runs each per arm per node; CONC 5: native, kvcr-only, atrium-only on two nodes, 2 runs each per node.
+
+| CONC | arm | runs | TTFT p50 mean | p90 | out tok/s |
+|---|---|---|---|---|---|
+| 4 | native | 6 | 1.25 | 8.4 | 34.8 |
+| 4 | atrium only | 6 | 1.78 | 12.0 | 34.6 |
+| 5 | native | 4 | 2.41 | 10.6 | 65.5 |
+| 5 | atrium only | 4 | 6.08 | 16.5 | 61.9 |
+| 5 | kvcr only | 4 | 1.10 | 7.2 | 65.9 |
+
+- The gap holds on every node and with the same warmup, so it is not a node or protocol artifact; it is smaller at CONC 4 and large near the cliff, where extra prefill becomes queueing. The kvcr-only advantage also holds under the same warmup.
+- Prefill logs (same pod, CONC 5): cached tokens per prefilled sequence native 16.7k, atrium-only 7.7k, kvcr-only 29.1k; new tokens per sequence 10.4k / 11.8k / 7.3k; atrium-only runs more prefill batches (767 vs 600) with higher queue (mean 0.26 vs 0.14). Large-batch prefill throughput is similar (8.3-9.1k tok/s). Same pattern at CONC 4 (cached 11.0k vs 14.3k).
+- So atrium-only reuses less prefix locally than native and its peer hits do not fully compensate, producing 25-45% more prefill work (earlier m9 logs: 9.0-10.1M vs 6.6-8.1M new tokens per run). The mechanism (atrium eviction/demotion policy such as evict_global and gen_demote_targets, or routing) is not yet isolated.
+- Scripts: scripts/gb_m9.sh, gb_m9_round.sh, m9_keepalive.sh, gb_inv.sh (CONC 4), gb_inv5.sh (CONC 5).
