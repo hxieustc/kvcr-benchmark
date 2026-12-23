@@ -116,6 +116,22 @@ Notation: W1, W2 aggregated SGLang workers (each with a composite linker); D = a
    W2 loads fall back to remaining sources, then recompute. SGLang has no recompute fallback for a linker load failure
    (sglang-notes §5); whether `confirm_lookup` + atrium leases prevent it is UNVERIFIED and is test item V3.
 
+## 5b. Walkthrough of the built PD stack (2P+2D, TP1 or TP2 attention-DP), with executed evidence
+
+Actors: R = sglang_router (cache-aware), P1/P2 = prefill workers (each: SGLang + `CompositeLinker[kvcr linker, atrium prefill linker]`), D1/D2 = decode workers (atrium role `gen`, own the main HBM copies), S = atrium service (directory, expects 5 members: P1, P2, D1, D2, host daemon H), K = kvcr DRAM pool per prefill worker. Evidence is from `results/mini-kvcratrium-20261223-inv5-x7-1` (CONC 5) and `results/tp2-kvcratrium-*-c8-c8b-*` unless noted.
+
+**Control flow at start-up.** S listens and waits for 5 workers (`expect 5`); H registers its host arena; each worker registers its GPU locations (`ready: loc N, 4 gpu locations, 3 arenas`; TP2 pods register `loc 0..3`) and runs a probe (`ATRIUM_PROBE_DONE ok=5 fail=0`); the composite reports `engaged: ATRIUM_SGL_COMPOSITE`. Serving starts only after S has all members; a member short of `expect` joins late and gets no sources, which is what cut one prefill worker off in m8/m9 before the `EXPECT=5` fix.
+
+**Per request (data flow).**
+1. R picks P1 or P2 (cache-aware prefix routing) and a decode worker; SGLang runs `match` on the local radix tree. The kvcr linker is first in the composite and keeps the local tree (retain on), so local HBM hits need no external call: 60-64 % of prompt tokens in the measured runs.
+2. For the remaining prefix, `lookup` asks both children: kvcr checks K (and router hints, if Dynamo is in front); atrium asks S (ADMIT) which blocks are readable. Atrium can only serve blocks whose main copy is on a decode GPU or a host arena (prefill HBM copies are private), so this is the cross-worker part: 32-36 % of prompt tokens at CONC 5 (S counters: 308 admits, 250 hits, 257,973 hit blocks).
+3. The composite picks the child with the longest restorable prefix and that child alone serves the request (one provider per request, no per-page mixing), then `load` fills the pages while SGLang's per-layer wait is unchanged. Anything not restorable (3.5 % at CONC 5, was 15.4 % with one worker cut off, 42.7 % native) is prefilled by P1/P2 (about 250-350k new tokens per worker versus 2.0-3.7M native).
+4. PD hand-off: P sends KV to its decode worker over the NIXL disaggregation path as today; the decode worker's HBM copy is the main copy S tracks (S counters at CONC 5: `prefills 306, claims 268, moves 0`; the exact meaning of `claims` was not traced). Offload from prefill goes to kvcr only (`COMPOSITE_PRIMARY_OFFLOAD`; lookup-only mode turns it off).
+5. HBM pressure: SGLang evicts on P as today (the block has a kvcr DRAM copy); on D, `gen_watermarks=0.35,0.45` demote to the host arena; S relabels, so the next lookup finds the block in the host arena instead of recomputing.
+6. Failure: a loss of a worker removes its locations from S; lookups then return the other sources or nothing and the request is prefilled normally (no SGLang change). The failure path was not injected in these runs.
+
+**Why it is correct and simple.** One provider per request keeps SGLang's single external-cache slot and its layer counter unchanged; tiers do not overlap (local tree, kvcr DRAM copies, atrium main copies), so no block has two owners; the only SGLang edit is the 4-line `linker_factory` entry. Evidence so far is functional: in the corrected CONC 5 runs kvcr+atrium completed 181 of 181 requests with no errors in both runs (native 181 of 181 in 4 runs; kvcr-only logged 1 error in 2 of 4 runs; TP2 CONC 8 runs had no errors), and the tier accounting above sums to 100 %. Byte-level output equality against native was not checked.
+
 ## 6. Scope decisions and risks
 
 - **Engine mode (updated 2026-12-17):** atrium is PD-only: prefill workers carry the composite (kvcr first, atrium late
