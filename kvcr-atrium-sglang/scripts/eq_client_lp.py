@@ -2,7 +2,7 @@
 import json, random, sys, time, subprocess, urllib.request
 URL = "http://localhost:24000/v1/chat/completions"; MODEL = sys.argv[1]; OUT = sys.argv[2]; KILL = len(sys.argv) > 3 and sys.argv[3] == "kill"
 rng = random.Random(7); words = [f"w{rng.randrange(100000)}" for _ in range(4000)]
-prefixes = [" ".join(rng.choice(words) for _ in range(3500)) for _ in range(6)]
+prefixes = [" ".join(rng.choice(words) for _ in range(3500)) for _ in range(int(__import__("os").environ.get("NPREF","6")))]
 asks = ["Summarize the text in one sentence.", "List five of the words that appear most often.", "Reply with the first word only.", "Count the words in the first line."]
 reqs = [(i, j, f"{p}\n\n{a}") for i, p in enumerate(prefixes) for j, a in enumerate(asks)]
 def ask(text):
