@@ -424,3 +424,19 @@ Method: temperature 0, seed 1, 48 output tokens, round 1 (cold), round 2 (same r
 - Failure injection: with kvcr+atrium, after rounds 1 and 2, prefill worker 2 was killed with SIGKILL and the 24 requests were resent: 24 of 24 completed with 0 errors via the surviving prefill worker, round took 158.5 s versus 17.9 s before the kill (the router waited on the dead worker), outputs matched the pre-kill round for 23 of 24 requests.
 
 Logprob follow-up (`results/eqlp-*`, same prompts, `logprobs` on; round 2): mean absolute difference of the first three token logprobs between runs. Cold asks (no reuse): native vs native 0.0001, native vs kvcr+atrium 0.0037. Prefix-reuse asks: native vs native 0.0013, native vs kvcr+atrium 0.025-0.026 (about 20x the noise floor, n = 18 per pair). Common-prefix fraction of reuse asks in round 1: native vs native 0.91, native vs kvcr+atrium 0.59. Reading: the difference is small and systematic (hundredths of a nat, outputs stay coherent), not the large shifts that corrupted KV would produce; it appears only when the prefix is restored through the kvcr+atrium path. Cause still open (candidates: different prefill chunk boundaries after a restore, or a small restore mismatch); a targeted check is to compare logprobs with the restore forced off versus on for the same prompt.
+
+Isolation of the reuse divergence (`results/eqlp-*`, arms on the same 24 prompts; mean |dlogprob| of the first three tokens against native, round 2, cold asks / reuse asks):
+
+| arm | cold | reuse |
+|---|---|---|
+| native vs native | 0.0001 | 0.0013 |
+| kvcr-only | 0.0006 | 0.0009 |
+| atrium-only, retain off | 0.0002 | 0.0006 |
+| atrium-only, retain on | 0.0004 | 0.0008 |
+| kvcr+atrium (3 runs) | 0.0037 / 0.0493 / - | 0.0253 / 0.0304 / - |
+| kvcr+atrium lookup-only (`COMPOSITE_PRIMARY_OFFLOAD=0`) | 0.0045 | 0.0304 |
+
+- Neither provider alone differs from native; only the composite does, with offload on or off, so it is not the kvcr offload write path.
+- The difference is concentrated, not spread: the median request differs by 0.001-0.002 nats (noise), but 9-11 of 24 requests differ by more than 0.01, the same ones in every composite run (prefix groups 2, 4 and 5; worst 0.10-0.29 nats). A fixed subset points at a deterministic path (requests that the router sends to the other prefill worker and that atrium serves), not at random nondeterminism.
+- Reading the code: `CompositeLinker.lookup` calls every child's `lookup`, so atrium's lookup (ADMIT) runs even when kvcr wins, and only the winner is confirmed/loaded; candidate causes are side effects of the loser's lookup or a different restored prefix length when atrium wins. Not verified. Next step is a per-request trace of which child won and how many pages it restored for the 9-11 requests, compared with their logprob differences.
+- Status: functional (0 errors, coherent outputs) but not claimed equal to native for requests restored through the composite; owner of the follow-up is the composite/atrium adapter.
