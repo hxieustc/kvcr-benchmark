@@ -375,3 +375,40 @@ Interleaved runs with the fixed 87-request warmup everywhere, order flipped betw
 - Prefill logs (same pod, CONC 5): cached tokens per prefilled sequence native 16.7k, atrium-only 7.7k, kvcr-only 29.1k; new tokens per sequence 10.4k / 11.8k / 7.3k; atrium-only runs more prefill batches (767 vs 600) with higher queue (mean 0.26 vs 0.14). Large-batch prefill throughput is similar (8.3-9.1k tok/s). Same pattern at CONC 4 (cached 11.0k vs 14.3k).
 - So atrium-only reuses less prefix locally than native and its peer hits do not fully compensate, producing 25-45% more prefill work (earlier m9 logs: 9.0-10.1M vs 6.6-8.1M new tokens per run). The mechanism (atrium eviction/demotion policy such as evict_global and gen_demote_targets, or routing) is not yet isolated.
 - Scripts: scripts/gb_m9.sh, gb_m9_round.sh, m9_keepalive.sh, gb_inv.sh (CONC 4), gb_inv5.sh (CONC 5).
+
+
+## m9 root cause: atrium-only TTFT above native (raw in results/mini-*-20261223-inv*; per-worker #new-token/#cached-token from prefill logs)
+
+Cause 1 confirmed: with the default `ATRIUM_SGL_P_RETAIN=0` atrium's `around_match` sets `skip_radix_cache_insert`, so SGLang's local radix tree keeps nothing on prefill and every reuse has to come from atrium peers. Then one prefill worker does 85-90% of all prefill compute (new tokens per worker, atrium-only, CONC 5: 8.4M/1.4M, 8.8M/1.1M, 8.2M/0.9M, 8.7M/1.2M) while the other serves cached load and never hits locally. Arm `atrium_retain` (`ATRIUM_SGL_P_RETAIN=1`, atrium as a lookup/load tier behind the local tree) balances them (1.2M/3.2M, 0.8M/3.3M new tokens) and removes the TTFT penalty.
+
+| arm | CONC | runs | TTFT p50 (s) | TTFT p90 (s) | tok/s |
+|---|---|---|---|---|---|
+| native | 5 | 4 | 1.6-3.4 | 10.1-11.3 | 64.0-66.9 |
+| kvcr-only | 5 | 4 | 1.06-1.14 | 6.9-7.7 | 65.1-66.8 |
+| atrium-only (retain=0) | 5 | 6 | 4.0-6.9 | 15.0-17.3 | 60.4-63.9 |
+| atrium-only retain=1 | 5 | 2 | 0.98, 0.99 | 10.3, 7.8 | 66.6, 65.3 |
+| native | 4 | 6 | 0.98-1.76 | 7.4-10.2 | 33.9-36.1 |
+| kvcr-only | 4 | 1 | 0.99 | 4.9 | 34.4 |
+| atrium-only (retain=0) | 4 | 6 | 1.35-2.48 | 9.0-14.9 | 33.2-35.4 |
+| atrium-only retain=1 | 4 | 3 | 0.72, 0.80, 0.80 | 6.5-7.4 | 34.7-35.2 |
+| kvcr+atrium | 4 | 1 | 0.85 | 2.0 | 36.0 |
+| kvcr+atrium lookup-only (`kvcratrium_nooff`) | 4 | 2 | 0.97, 0.87 | 6.6-7.4 | 34.6-34.8 |
+
+- kvcr+atrium is not slow because the kvcr linker is first in the composite and keeps the local radix tree, so the retain problem never applies.
+- Cause 2 (second prefill worker never joins the atrium service because `--expect 4` is one short of 2 ctx + 2 gen + host daemon) is still open; the EXPECT=5 rerun is recorded below once finished.
+- Harness bug found: `scripts/stack_pd_tp2.sh` passed the kvcr JSON linker config through an unquoted `$(...)`, so TP2 kvcr and kvcr+atrium arms died at argument parsing (`invalid loads value`) in the first c8 round. Fixed with an argv array.
+- TP2 native (1P+1D attn-dp, 4 GPUs): CONC 3 p50 0.59 s; CONC 6 0.73 s, 83.3 tok/s; CONC 8 1.11 and 1.65 s, 140-142 tok/s (p90 7.9-9.3); CONC 10 7.28 s, 153.7 tok/s. CONC 8 sits below the 3-4 s band; 9 would be the next step.
+
+### Root-cause update (cause 2 confirmed) and TP2 integrated results
+
+- **Cause 2 confirmed.** `stack_pd_atrium2_arena.sh` started `atrium.service --expect 4` while an atrium stack has 5 members (2 ctx + 2 gen + the host daemon). The fifth member said hello late and got no sources, so one prefill worker was cut off from atrium. With `EXPECT=5` (retain still off), atrium-only at CONC 5, two runs (`mini-atrium-20261223-inv5-x6-{1,2}`): TTFT p50 1.30 / 1.29 s, p90 2.25 / 1.95 s, 65.1 / 65.8 tok/s, new prefill tokens balanced (570k/555k and 381k/429k per worker), cached 8.1M-8.6M per worker. Same load before the fix: p50 4.0-6.9 s, p90 15-17 s. This is the best TTFT of any CONC 5 arm (native p50 1.6-3.4 s, p90 about 10 s; kvcr-only 1.1 s / 7 s).
+- Fix: the script now defaults `--expect` to 4 + `HOSTD` (5 with the host daemon). Earlier m8/m9 atrium-only and kvcr+atrium numbers were measured with one prefill worker cut off; corrected reruns are listed below.
+- Cause 1 (retain) still holds on its own at CONC 4/5 but is secondary once both workers are in the service.
+- **TP2 attention-DP, 1P+1D on 4 GPUs, CONC 8** (`tp2-*-20261223-c8-*`): native 1.11 / 1.65 s p50, 7.9 / 9.3 s p90, 140.5 / 141.8 tok/s; kvcr-only 1.79 / 2.10 s, 9.5 / 9.6 s, 141.4 / 141.7 tok/s; kvcr+atrium 1.03 / 0.87 s, 6.4 / 4.7 s, 147.2 / 148.2 tok/s (all four TP ranks per worker joined atrium: `ready: loc 0..3`). kvcr+atrium prefill computes 2.2-2.7M new tokens against 5.2-5.5M for native/kvcr-only.
+- Fixed `scripts/stack_pd_tp2.sh` (kvcr JSON config as an argv array); first TP2 kvcr round failed on that quoting only.
+
+### Corrected kvcr+atrium at CONC 5 (`EXPECT=5`), and the executed pair C trace
+
+Two runs (`results/mini-kvcratrium-20261223-inv5-x7-{1,2}`): TTFT p50 0.98 / 0.94 s, p90 2.03 / 2.23 s, 67.7 / 67.3 tok/s, new prefill tokens 252k/350k and 344k/308k per worker (cached 7.7M-9.0M each). Tier hits of prompt tokens (run 1 / run 2): local HBM 60.3 / 64.3 %, kvcr DRAM 0 / 0 (counters), atrium peer HBM 36.2 / 31.9 %, miss 3.5 / 3.8 %. Earlier m9 (one prefill worker cut off): kvcr+atrium p50 1.0 s, p90 5.5 s, 66.4 tok/s, miss 15.4 %; native p50 2.9 s, p90 11.8 s, miss 42.7 %.
+
+Executed pair C (atrium-kvcr-sglang, from these runs): prefill workers launched with `--unified-cache-external-linker-backend kvcr` plus the `"atrium": {"service": ...}` block and env `ATRIUM_ROLE=ctx ATRIUM_SERVICE_ADDR_FILE=... ATRIUM_SGL_COMPOSITE=1`; decode workers with `ATRIUM_ROLE=gen`. Observed control flow in the logs of run x7-1: `atrium-svc listening ... (expect 5 workers)`; host daemon `ready: node 0 ... 48.0 GiB`; each ctx `ready: loc 0|1, 4 gpu locations, 3 arenas` with `capabilities ... engaged: ATRIUM_SGL_COMPOSITE...`; `ATRIUM_PROBE_DONE ok=5 fail=0` on ctx0. Data flow measured by the atrium service: 308 admits, 250 hits (257,973 hit blocks), 306 prefills, 268 claims, 0 moves. The kvcr linker is first in the composite and keeps the local tree (60-64 % local hits); atrium serves cross-worker prefix (32-36 %), so each token is served by exactly one provider.

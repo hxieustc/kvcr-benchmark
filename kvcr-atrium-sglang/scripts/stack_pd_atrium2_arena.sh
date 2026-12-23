@@ -8,7 +8,7 @@ export SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND=python PYTHONHASHSEED=0 SGLANG_ALL
 ADDR=$OUT/atrium.addr
 SET=(${ATRIUM_SET:---gen-pool})
 if [ "${ATRIUM:-1}" != 0 ]; then
-python3 -m atrium.service --expect ${EXPECT:-4} --address-file $ADDR "${SET[@]}" > $OUT/logs/atrium-service.log 2>&1 & pids+=($!)
+python3 -m atrium.service --expect ${EXPECT:-$((4+${HOSTD:-0}))} --address-file $ADDR "${SET[@]}" > $OUT/logs/atrium-service.log 2>&1 & pids+=($!)
 sleep 5
 if [ "${HOSTD:-0}" = 1 ]; then python3 -m atrium.hostd --numa 0 --service $ADDR > $OUT/logs/hostd.log 2>&1 & pids+=($!); sleep 8; fi
 fi
@@ -20,11 +20,11 @@ for i in 0 1; do
  ATR=(env ATRIUM_ROLE=ctx ATRIUM_SERVICE_ADDR_FILE=$ADDR ATRIUM_SGL_COMPOSITE=1); [ "${NATIVE:-0}" = 1 ] && ATR=(env ATRIUM_ROLE=ctx ATRIUM_SERVICE_ADDR_FILE=$ADDR)  # no kvcr linker: atrium owns the linker slot
  [ "${ATRIUM:-1}" = 0 ] && ATR=(env)
  "${ATR[@]}" python3 -m sglang.launch_server "${COMMON[@]}" --base-gpu-id $i --port $((24010+i)) --disaggregation-mode prefill --disaggregation-bootstrap-port $((24050+i)) \
-  "${LINK[@]}" > $OUT/logs/prefill$i.log 2>&1 & pids+=($!)
+  "${LINK[@]}" ${PF_EXTRA:-} > $OUT/logs/prefill$i.log 2>&1 & pids+=($!)
  d=$((i+2)); ATR=(env ATRIUM_ROLE=gen ATRIUM_SERVICE_ADDR_FILE=$ADDR ATRIUM_SGL_ARENA_GIB=${ARENA_GIB:-0}); [ "${ATRIUM:-1}" = 0 ] && ATR=(env)
  "${ATR[@]}" python3 -m sglang.launch_server "${COMMON[@]}" --base-gpu-id $d --port $((24020+i)) --disaggregation-mode decode --mem-fraction-static ${DMEMFRAC:-${MEMFRAC:-0.8}} > $OUT/logs/decode$i.log 2>&1 & pids+=($!)
 done
 for i in $(seq 1 120); do n=0; for p in 24010 24011 24020 24021; do curl -s -m 3 localhost:$p/health >/dev/null && n=$((n+1)); done; [ $n = 4 ] && break; sleep 10; done
-$W/venv-router/bin/python -m sglang_router.launch_router --pd-disaggregation --prefill http://127.0.0.1:24010 24050 --prefill http://127.0.0.1:24011 24051 \
+RUST_LOG=${ROUTER_LOG:-info} $W/venv-router/bin/python -m sglang_router.launch_router --pd-disaggregation --prefill http://127.0.0.1:24010 24050 --prefill http://127.0.0.1:24011 24051 \
   --decode http://127.0.0.1:24020 --decode http://127.0.0.1:24021 --host 127.0.0.1 --port 24000 > $OUT/logs/router.log 2>&1 & pids+=($!)
 echo "pd2 stack up: $OUT n=$n"; wait
